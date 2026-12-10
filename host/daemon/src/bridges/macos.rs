@@ -1,4 +1,4 @@
-use crate::bridges::artwork::ArtworkCache;
+use crate::bridges::artwork::{ArtworkCache, MAX_SOURCE_BYTES};
 use crate::bridges::{
     input_source_to_language_code, output_with_timeout, ActiveWindowInfo, HardwareMetrics,
     MediaSnapshot, OsSensorBridge, PROBE_TIMEOUT,
@@ -19,6 +19,22 @@ struct CachedMediaControl {
     snap: MediaSnapshot,
 }
 
+/// A track one of the player scripts reported.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScriptTrack {
+    pub snap: MediaSnapshot,
+    /// The player's own id for the track; empty when it gave none.
+    pub track_id: String,
+    /// Where the player's artwork can be downloaded (Spotify); empty otherwise.
+    pub art_url: String,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Player {
+    Music,
+    Spotify,
+}
+
 #[derive(Default, Clone)]
 struct CachedPlayerScripts {
     at: Option<Instant>,
@@ -27,8 +43,8 @@ struct CachedPlayerScripts {
 
 /// Asks Music for its current track without launching it. Prints nothing when Music isn't running,
 /// is stopped or has no track; otherwise one line of fields split by U+001F: state, title, artist,
-/// album, duration in ms, position in ms. Times are whole milliseconds so no locale decimal
-/// separator gets in the way.
+/// album, duration in ms, position in ms, the track's id and an artwork URL (Spotify only). Times
+/// are whole milliseconds so no locale decimal separator gets in the way.
 const MUSIC_SCRIPT: &str = r#"
 if application id "com.apple.Music" is not running then return ""
 try
@@ -37,11 +53,43 @@ try
         if pState is "stopped" then return ""
         set t to current track
         set us to character id 31
-        return pState & us & (name of t) & us & (artist of t) & us & (album of t) & us & ((round ((duration of t) * 1000)) as text) & us & ((round (player position * 1000)) as text)
+        set tid to ""
+        try
+            set tid to persistent ID of t
+        end try
+        return pState & us & (name of t) & us & (artist of t) & us & (album of t) & us & ((round ((duration of t) * 1000)) as text) & us & ((round (player position * 1000)) as text) & us & tid & us & ""
     end tell
 on error
     return ""
 end try
+"#;
+
+/// Writes the current Music track's first artwork, as the player stores it (usually JPEG or PNG),
+/// to the file named by its argument. Prints `ok` when it wrote one. Music's scripting interface
+/// hands images over only as raw data, which `osascript` can't print as plain bytes.
+const MUSIC_ART_SCRIPT: &str = r#"
+on run argv
+    if application id "com.apple.Music" is not running then return ""
+    try
+        tell application id "com.apple.Music"
+            set t to current track
+            if (count of artworks of t) is 0 then return ""
+            set d to raw data of artwork 1 of t
+        end tell
+        set f to open for access (POSIX file (item 1 of argv)) with write permission
+        try
+            set eof f to 0
+            write d to f
+        on error
+            close access f
+            return ""
+        end try
+        close access f
+        return "ok"
+    on error
+        return ""
+    end try
+end run
 "#;
 
 /// The same for Spotify, whose track duration is already in milliseconds.
@@ -53,7 +101,15 @@ try
         if pState is "stopped" then return ""
         set t to current track
         set us to character id 31
-        return pState & us & (name of t) & us & (artist of t) & us & (album of t) & us & ((duration of t) as text) & us & ((round (player position * 1000)) as text)
+        set tid to ""
+        set artUrl to ""
+        try
+            set tid to id of t
+        end try
+        try
+            set artUrl to artwork url of t
+        end try
+        return pState & us & (name of t) & us & (artist of t) & us & (album of t) & us & ((duration of t) as text) & us & ((round (player position * 1000)) as text) & us & tid & us & artUrl
     end tell
 on error
     return ""
@@ -67,6 +123,9 @@ pub struct MacOsBridge {
     cached_scripts: CachedPlayerScripts,
     prev_cpu_ticks: Option<[u64; 4]>,
     art: ArtworkCache,
+    /// The artwork of the track the player scripts report, kept apart so the sources don't
+    /// evict each other's image.
+    script_art: ArtworkCache,
     /// The sensors helper to run; found next to the daemon when not set.
     helper: Option<String>,
 }
@@ -96,6 +155,7 @@ impl MacOsBridge {
             cached_scripts: CachedPlayerScripts::default(),
             prev_cpu_ticks: None,
             art: ArtworkCache::default(),
+            script_art: ArtworkCache::default(),
             helper: None,
         }
     }
@@ -445,7 +505,7 @@ impl MacOsBridge {
 
     /// Parses one line of what `MUSIC_SCRIPT` / `SPOTIFY_SCRIPT` print. `None` when the player
     /// reported no track.
-    pub fn parse_player_script_output(out: &str) -> Option<MediaSnapshot> {
+    pub fn parse_player_script_output(out: &str) -> Option<ScriptTrack> {
         let line = out.trim_matches(|c| c == '\n' || c == '\r');
         let f: Vec<&str> = line.split('\u{1f}').collect();
         if f.len() < 6 {
@@ -466,19 +526,80 @@ impl MacOsBridge {
         };
         let length_s = ms(f[4]);
         let played_s = ms(f[5]);
-        Some(MediaSnapshot {
-            title: title.to_string(),
-            artists: f[2].trim().to_string(),
-            album: f[3].trim().to_string(),
-            length_s,
-            played_s: if length_s > 0 {
-                played_s.min(length_s)
-            } else {
-                played_s
+        let field = |i: usize| f.get(i).map(|s| s.trim().to_string()).unwrap_or_default();
+        Some(ScriptTrack {
+            snap: MediaSnapshot {
+                title: title.to_string(),
+                artists: f[2].trim().to_string(),
+                album: f[3].trim().to_string(),
+                length_s,
+                played_s: if length_s > 0 {
+                    played_s.min(length_s)
+                } else {
+                    played_s
+                },
+                playing: f[0].trim().eq_ignore_ascii_case("playing"),
+                artwork: None,
             },
-            playing: f[0].trim().eq_ignore_ascii_case("playing"),
-            artwork: None,
+            track_id: field(6),
+            art_url: field(7),
         })
+    }
+
+    /// The key the artwork cache remembers a script track's art by: the player's track id, or
+    /// the track's fields when it gave none.
+    fn script_art_key(player: Player, t: &ScriptTrack) -> String {
+        let p = match player {
+            Player::Music => "music",
+            Player::Spotify => "spotify",
+        };
+        if t.track_id.is_empty() {
+            format!("{p}:{}|{}|{}", t.snap.title, t.snap.artists, t.snap.album)
+        } else {
+            format!("{p}:{}", t.track_id)
+        }
+    }
+
+    /// The current Music track's artwork, through a temporary file.
+    fn music_artwork() -> Option<Vec<u8>> {
+        let path = std::env::temp_dir().join(format!("keyglass-music-art-{}", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let ok = output_with_timeout(
+            Command::new("/usr/bin/osascript")
+                .args(["-e", MUSIC_ART_SCRIPT])
+                .arg(&path),
+            Duration::from_millis(3000),
+        )
+        .filter(|o| o.status.success())
+        .is_some_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "ok");
+        let bytes = ok
+            .then(|| std::fs::metadata(&path).ok())
+            .flatten()
+            .filter(|m| m.is_file() && m.len() <= MAX_SOURCE_BYTES as u64)
+            .and_then(|_| std::fs::read(&path).ok());
+        let _ = std::fs::remove_file(&path);
+        bytes.filter(|b| !b.is_empty())
+    }
+
+    /// Downloads artwork a player names by URL. Only `https` URLs are fetched.
+    fn download_artwork(url: &str) -> Option<Vec<u8>> {
+        use std::io::Read;
+        if !url.starts_with("https://") {
+            return None;
+        }
+        let client = reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .ok()?;
+        let resp = client.get(url).send().ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let mut body = Vec::new();
+        resp.take(MAX_SOURCE_BYTES as u64 + 1)
+            .read_to_end(&mut body)
+            .ok()?;
+        (body.len() <= MAX_SOURCE_BYTES).then_some(body)
     }
 
     /// Fallback that needs nothing installed: asks Music and Spotify directly over Apple events.
@@ -500,18 +621,30 @@ impl MacOsBridge {
             .and_then(|o| Self::parse_player_script_output(&String::from_utf8_lossy(&o.stdout)))
         };
         let mut paused = None;
-        let mut snap = None;
-        for script in [MUSIC_SCRIPT, SPOTIFY_SCRIPT] {
+        let mut found = None;
+        for (player, script) in [
+            (Player::Music, MUSIC_SCRIPT),
+            (Player::Spotify, SPOTIFY_SCRIPT),
+        ] {
             match run(script) {
-                Some(m) if m.playing => {
-                    snap = Some(m);
+                Some(t) if t.snap.playing => {
+                    found = Some((player, t));
                     break;
                 }
-                Some(m) => paused = paused.or(Some(m)),
+                Some(t) => paused = paused.or(Some((player, t))),
                 None => {}
             }
         }
-        let snap = snap.or(paused);
+        // The image is fetched once per track: the cache only calls the loader for a new key.
+        let snap = found.or(paused).map(|(player, t)| {
+            let key = Self::script_art_key(player, &t);
+            let mut snap = t.snap;
+            snap.artwork = self.script_art.resolve(&key, || match player {
+                Player::Music => Self::music_artwork(),
+                Player::Spotify => Self::download_artwork(&t.art_url),
+            });
+            snap
+        });
         self.cached_scripts = CachedPlayerScripts {
             at: Some(Instant::now()),
             snap: snap.clone(),
@@ -812,7 +945,9 @@ mod tests {
     fn parses_the_player_script_output() {
         let us = '\u{1f}';
         let line = format!("playing{us}Song{us}Artist{us}Album{us}245000{us}61500\n");
-        let m = MacOsBridge::parse_player_script_output(&line).unwrap();
+        let t = MacOsBridge::parse_player_script_output(&line).unwrap();
+        assert_eq!((t.track_id.as_str(), t.art_url.as_str()), ("", ""));
+        let m = t.snap;
         assert_eq!(m.title, "Song");
         assert_eq!(m.artists, "Artist");
         assert_eq!(m.album, "Album");
@@ -821,9 +956,43 @@ mod tests {
         assert!(m.playing);
 
         let paused = format!("paused{us}Song{us}{us}{us}1000{us}5000");
-        let m = MacOsBridge::parse_player_script_output(&paused).unwrap();
+        let m = MacOsBridge::parse_player_script_output(&paused)
+            .unwrap()
+            .snap;
         assert!(!m.playing);
         assert_eq!(m.played_s, 1, "position is clamped to the track length");
+
+        // Music names the track by its persistent id; Spotify adds an artwork URL.
+        let music = format!("playing{us}Song{us}A{us}B{us}1000{us}0{us}8F2A01C3D4E5F607{us}\n");
+        let t = MacOsBridge::parse_player_script_output(&music).unwrap();
+        assert_eq!(t.track_id, "8F2A01C3D4E5F607");
+        assert_eq!(t.art_url, "");
+        assert_eq!(
+            MacOsBridge::script_art_key(Player::Music, &t),
+            "music:8F2A01C3D4E5F607"
+        );
+        let spotify = format!(
+            "playing{us}Song{us}A{us}B{us}1000{us}0{us}spotify:track:abc{us}https://i.scdn.co/image/x"
+        );
+        let t = MacOsBridge::parse_player_script_output(&spotify).unwrap();
+        assert_eq!(t.art_url, "https://i.scdn.co/image/x");
+        assert_eq!(
+            MacOsBridge::script_art_key(Player::Spotify, &t),
+            "spotify:spotify:track:abc"
+        );
+        // Without an id the track's fields name it, so a new track still gets new art.
+        let t = MacOsBridge::parse_player_script_output(&paused).unwrap();
+        assert_eq!(
+            MacOsBridge::script_art_key(Player::Music, &t),
+            "music:Song||"
+        );
+
+        // Only https artwork is downloaded.
+        assert_eq!(
+            MacOsBridge::download_artwork("http://example.com/a.jpg"),
+            None
+        );
+        assert_eq!(MacOsBridge::download_artwork("file:///etc/passwd"), None);
 
         assert_eq!(MacOsBridge::parse_player_script_output(""), None);
         assert_eq!(MacOsBridge::parse_player_script_output("\n"), None);
