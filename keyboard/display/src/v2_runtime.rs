@@ -60,6 +60,46 @@ struct OverlayRasterWorker {
     join: Option<std::thread::JoinHandle<()>>,
 }
 
+/// Saves the current track's album art as `<dir>/<id>.jpg`, so modules can draw it with
+/// `ctx:image`, and returns that path. The art arrives inline as base64 JPEG; the file is written
+/// once per image id, and other tracks' files are removed. Returns "" when there is no art or it
+/// can't be saved.
+fn save_now_playing_art(dir: &Path, art_id: &str, art_base64: &str) -> String {
+    use base64::Engine as _;
+    let clean: String = art_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(96)
+        .collect();
+    if clean.is_empty() || art_base64.is_empty() {
+        return String::new();
+    }
+    let name = format!("{clean}.jpg");
+    let path = dir.join(&name);
+    if !path.is_file() {
+        let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(art_base64.trim()) else {
+            return String::new();
+        };
+        if std::fs::create_dir_all(dir).is_err() {
+            return String::new();
+        }
+        // Write then rename, so a reader never sees half an image.
+        let tmp = dir.join(format!(".{name}.tmp"));
+        if std::fs::write(&tmp, &bytes).is_err() || std::fs::rename(&tmp, &path).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+            return String::new();
+        }
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for e in entries.flatten() {
+                if e.file_name().to_string_lossy() != name.as_str() {
+                    let _ = std::fs::remove_file(e.path());
+                }
+            }
+        }
+    }
+    path.to_string_lossy().into_owned()
+}
+
 fn draw_cmds_y_bounds(cmds: &[keyglass_modules::DrawCommand]) -> Option<(usize, usize)> {
     use keyglass_modules::DrawCommand;
     let mut y_min = usize::MAX;
@@ -1479,6 +1519,11 @@ impl KeyboardV2Display {
                         .and_then(|v| v.as_str())
                         .unwrap_or("")
                         .to_string(),
+                    art_path: save_now_playing_art(
+                        Path::new(crate::device_paths::NOW_PLAYING_ART_DIR_DEFAULT),
+                        m.get("trackId").and_then(|v| v.as_str()).unwrap_or(""),
+                        m.get("base64Image").and_then(|v| v.as_str()).unwrap_or(""),
+                    ),
                     art_base64: m
                         .get("base64Image")
                         .and_then(|v| v.as_str())
@@ -1817,5 +1862,36 @@ impl KeyboardV2Display {
             return false;
         }
         self.last_input_mono.elapsed().as_secs() >= self.sleep_timeout_sec
+    }
+}
+
+#[cfg(test)]
+mod now_playing_art_tests {
+    use super::save_now_playing_art;
+
+    #[test]
+    fn saves_art_once_per_track_and_drops_old_tracks() {
+        let dir = std::env::temp_dir().join(format!("kg-np-art-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // base64 of the bytes 1, 2, 3
+        let a = save_now_playing_art(&dir, "abc-123", "AQID");
+        assert!(a.ends_with("abc-123.jpg"));
+        assert_eq!(std::fs::read(&a).unwrap(), vec![1, 2, 3]);
+
+        // Same id again: the file is kept as it is.
+        assert_eq!(save_now_playing_art(&dir, "abc-123", "BAUG"), a);
+        assert_eq!(std::fs::read(&a).unwrap(), vec![1, 2, 3]);
+
+        // A new track replaces the old file.
+        let b = save_now_playing_art(&dir, "def", "BAUG");
+        assert_eq!(std::fs::read(&b).unwrap(), vec![4, 5, 6]);
+        assert!(!std::path::Path::new(&a).exists());
+
+        // No art, a bad id or bad data: nothing to draw.
+        assert_eq!(save_now_playing_art(&dir, "", "AQID"), "");
+        assert_eq!(save_now_playing_art(&dir, "x", ""), "");
+        assert_eq!(save_now_playing_art(&dir, "../..", "AQID"), "");
+        assert_eq!(save_now_playing_art(&dir, "bad", "%%%"), "");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

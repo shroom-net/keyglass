@@ -875,6 +875,7 @@ fn spawn_host_telemetry_publisher(state: Arc<ApiState>, running: Arc<AtomicBool>
                         position_sec: media.played_s as f32,
                         length_sec: media.length_s as f32,
                         art_base64: String::new(),
+                        art_path: String::new(),
                         track_id: String::new(),
                     },
                     keyglass_bus::PublishOptions::retained(),
