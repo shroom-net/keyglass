@@ -2013,12 +2013,24 @@ impl ModuleRuntime {
             if let Ok(on_update) = loaded.lua.globals().get::<Function>("on_update") {
                 let t0 = std::time::Instant::now();
                 loaded.arm_watchdog(std::time::Duration::from_millis(150));
-                let upd_res = on_update.call::<()>((dt_sec, now_ms));
+                // Returning `true` asks for the tile to redraw this frame (smooth animation);
+                // otherwise tiles redraw on events or every 200 ms.
+                let upd_res = on_update.call::<LuaValue>((dt_sec, now_ms));
                 loaded.clear_watchdog();
                 loaded.last_step_us += t0.elapsed().as_micros() as u64;
-                if let Err(e) = upd_res {
-                    loaded.record_error(format!("on_update error: {e}"));
-                    newly_crashed.push(id.clone());
+                match upd_res {
+                    Ok(LuaValue::Boolean(true)) => {
+                        self.tiles_dirty |= loaded
+                            .discovered
+                            .manifest
+                            .stages
+                            .contains(&CompositorStage::Tile);
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        loaded.record_error(format!("on_update error: {e}"));
+                        newly_crashed.push(id.clone());
+                    }
                 }
             }
         }

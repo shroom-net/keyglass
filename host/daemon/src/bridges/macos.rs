@@ -19,6 +19,28 @@ struct CachedMediaControl {
     snap: MediaSnapshot,
 }
 
+/// Where the `media-control` tool macOS now playing depends on lives: Homebrew's paths, else
+/// whatever `PATH` finds.
+fn media_control_bin() -> Option<&'static str> {
+    [
+        "/opt/homebrew/bin/media-control",
+        "/usr/local/bin/media-control",
+        "media-control",
+    ]
+    .into_iter()
+    .find(|p| !p.starts_with('/') || std::path::Path::new(p).is_file())
+}
+
+/// Whether `media-control` is installed, checked on disk and `PATH` (without running it).
+pub fn media_control_installed() -> bool {
+    media_control_bin().is_some_and(|b| {
+        b.starts_with('/')
+            || std::env::var_os("PATH").is_some_and(|path| {
+                std::env::split_paths(&path).any(|d| d.join(b).is_file())
+            })
+    })
+}
+
 pub struct MacOsBridge {
     last_hw: HardwareMetrics,
     cached_tick: CachedSensorTick,
@@ -278,14 +300,7 @@ impl MacOsBridge {
                     .then(|| self.cached_mc.snap.clone());
             }
         }
-        let bin = match [
-            "/opt/homebrew/bin/media-control",
-            "/usr/local/bin/media-control",
-            "media-control",
-        ]
-        .into_iter()
-        .find(|p| !p.starts_with('/') || std::path::Path::new(p).is_file())
-        {
+        let bin = match media_control_bin() {
             Some(b) => b,
             None => {
                 self.cached_mc = CachedMediaControl {
