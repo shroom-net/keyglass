@@ -874,9 +874,18 @@ fn spawn_host_telemetry_publisher(state: Arc<ApiState>, running: Arc<AtomicBool>
                         playing: media.playing,
                         position_sec: media.played_s as f32,
                         length_sec: media.length_s as f32,
-                        art_base64: String::new(),
+                        // OFV2 keyboards get media only over the bus, so the art rides along.
+                        art_base64: media
+                            .artwork
+                            .as_ref()
+                            .map(|a| a.base64_jpeg.clone())
+                            .unwrap_or_default(),
                         art_path: String::new(),
-                        track_id: String::new(),
+                        track_id: media
+                            .artwork
+                            .as_ref()
+                            .map(|a| a.id.clone())
+                            .unwrap_or_default(),
                     },
                     keyglass_bus::PublishOptions::retained(),
                 );

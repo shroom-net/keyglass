@@ -944,6 +944,28 @@ impl KeyboardV2Display {
                 topic,
                 payload,
                 ..
+            } if source_node == self.mirror.remote_node()
+                && topic == topics::HOST_MEDIA_NOW_PLAYING =>
+            {
+                // Save the art as a file modules can draw, and keep the base64 out of Lua.
+                let mut local = payload.clone();
+                if let Some(obj) = local.as_object_mut() {
+                    let art_path = save_now_playing_art(
+                        Path::new(crate::device_paths::NOW_PLAYING_ART_DIR_DEFAULT),
+                        obj.get("track_id").and_then(Value::as_str).unwrap_or(""),
+                        obj.get("art_base64").and_then(Value::as_str).unwrap_or(""),
+                    );
+                    obj.insert("art_path".into(), Value::String(art_path));
+                    obj.insert("art_base64".into(), Value::String(String::new()));
+                }
+                let _ = self.broker.publish(topic, local, PublishOptions::retained());
+                return Vec::new();
+            }
+            PeerBusFrame::Publish {
+                source_node,
+                topic,
+                payload,
+                ..
             } if source_node == self.mirror.remote_node() && topic == topics::HOST_CONNECTION => {
                 if payload.get("connected").and_then(Value::as_bool) == Some(true) {
                     self.last_host_seen = Some(Instant::now());
