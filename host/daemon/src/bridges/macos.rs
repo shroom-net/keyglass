@@ -19,10 +19,52 @@ struct CachedMediaControl {
     snap: MediaSnapshot,
 }
 
+#[derive(Default, Clone)]
+struct CachedPlayerScripts {
+    at: Option<Instant>,
+    snap: Option<MediaSnapshot>,
+}
+
+/// Asks Music for its current track without launching it. Prints nothing when Music isn't running,
+/// is stopped or has no track; otherwise one line of fields split by U+001F: state, title, artist,
+/// album, duration in ms, position in ms. Times are whole milliseconds so no locale decimal
+/// separator gets in the way.
+const MUSIC_SCRIPT: &str = r#"
+if application id "com.apple.Music" is not running then return ""
+try
+    tell application id "com.apple.Music"
+        set st to player state as text
+        if st is "stopped" then return ""
+        set t to current track
+        set us to character id 31
+        return st & us & (name of t) & us & (artist of t) & us & (album of t) & us & ((round ((duration of t) * 1000)) as text) & us & ((round (player position * 1000)) as text)
+    end tell
+on error
+    return ""
+end try
+"#;
+
+/// The same for Spotify, whose track duration is already in milliseconds.
+const SPOTIFY_SCRIPT: &str = r#"
+if application id "com.spotify.client" is not running then return ""
+try
+    tell application id "com.spotify.client"
+        set st to player state as text
+        if st is "stopped" then return ""
+        set t to current track
+        set us to character id 31
+        return st & us & (name of t) & us & (artist of t) & us & (album of t) & us & ((duration of t) as text) & us & ((round (player position * 1000)) as text)
+    end tell
+on error
+    return ""
+end try
+"#;
+
 pub struct MacOsBridge {
     last_hw: HardwareMetrics,
     cached_tick: CachedSensorTick,
     cached_mc: CachedMediaControl,
+    cached_scripts: CachedPlayerScripts,
     prev_cpu_ticks: Option<[u64; 4]>,
     art: ArtworkCache,
     /// The sensors helper to run; found next to the daemon when not set.
@@ -51,6 +93,7 @@ impl MacOsBridge {
             },
             cached_tick: CachedSensorTick::default(),
             cached_mc: CachedMediaControl::default(),
+            cached_scripts: CachedPlayerScripts::default(),
             prev_cpu_ticks: None,
             art: ArtworkCache::default(),
             helper: None,
@@ -399,6 +442,112 @@ impl MacOsBridge {
         };
         Some(snap)
     }
+
+    /// Parses one line of what `MUSIC_SCRIPT` / `SPOTIFY_SCRIPT` print. `None` when the player
+    /// reported no track.
+    pub fn parse_player_script_output(out: &str) -> Option<MediaSnapshot> {
+        let line = out.trim_matches(|c| c == '\n' || c == '\r');
+        let f: Vec<&str> = line.split('\u{1f}').collect();
+        if f.len() < 6 {
+            return None;
+        }
+        let title = f[1].trim();
+        if title.is_empty() {
+            return None;
+        }
+        let ms = |s: &str| -> u32 {
+            let v = s
+                .trim()
+                .replace(',', ".")
+                .parse::<f64>()
+                .unwrap_or(0.0)
+                .max(0.0);
+            (v / 1000.0).round() as u32
+        };
+        let length_s = ms(f[4]);
+        let played_s = ms(f[5]);
+        Some(MediaSnapshot {
+            title: title.to_string(),
+            artists: f[2].trim().to_string(),
+            album: f[3].trim().to_string(),
+            length_s,
+            played_s: if length_s > 0 {
+                played_s.min(length_s)
+            } else {
+                played_s
+            },
+            playing: f[0].trim().eq_ignore_ascii_case("playing"),
+            artwork: None,
+        })
+    }
+
+    /// Fallback that needs nothing installed: asks Music and Spotify directly over Apple events.
+    /// macOS 15.4+ withholds `MediaRemote` from third-party processes, so without this the
+    /// widget reported nothing playing unless `media-control` happened to be installed. The first
+    /// call makes macOS ask once for permission to control each player (Automation).
+    fn query_player_scripts(&mut self) -> Option<MediaSnapshot> {
+        if let Some(at) = self.cached_scripts.at {
+            if at.elapsed() < Duration::from_millis(1200) {
+                return self.cached_scripts.snap.clone();
+            }
+        }
+        let run = |script: &str| {
+            output_with_timeout(
+                Command::new("/usr/bin/osascript").args(["-e", script]),
+                Duration::from_millis(1500),
+            )
+            .filter(|o| o.status.success())
+            .and_then(|o| Self::parse_player_script_output(&String::from_utf8_lossy(&o.stdout)))
+        };
+        let mut paused = None;
+        let mut snap = None;
+        for script in [MUSIC_SCRIPT, SPOTIFY_SCRIPT] {
+            match run(script) {
+                Some(m) if m.playing => {
+                    snap = Some(m);
+                    break;
+                }
+                Some(m) => paused = paused.or(Some(m)),
+                None => {}
+            }
+        }
+        let snap = snap.or(paused);
+        self.cached_scripts = CachedPlayerScripts {
+            at: Some(Instant::now()),
+            snap: snap.clone(),
+        };
+        snap
+    }
+
+    /// The first source that reports a playing track wins. When none does, the first one that
+    /// named a (paused) track is used. Sources are asked lazily, so a playing track from the
+    /// helper never spawns the fallbacks.
+    fn choose_media(sources: impl Iterator<Item = Option<MediaSnapshot>>) -> MediaSnapshot {
+        let mut paused: Option<MediaSnapshot> = None;
+        for m in sources.flatten() {
+            if m.title.is_empty() {
+                continue;
+            }
+            if m.playing {
+                return m;
+            }
+            paused = paused.or(Some(m));
+        }
+        paused.unwrap_or_default()
+    }
+
+    /// What the sensors helper reports (MediaRemote), with its artwork.
+    fn helper_media(&mut self) -> Option<MediaSnapshot> {
+        let raw = self.query_macos_sensors_helper()?;
+        let (_, _, media, _) = Self::parse_macos_sensors_json(&raw);
+        let mut m = media.filter(|m| !m.title.is_empty())?;
+        let art_id = Self::parse_artwork_id(&raw);
+        let helper = &self.helper;
+        m.artwork = self
+            .art
+            .resolve(&art_id, || Self::query_artwork(&Self::helper_path(helper)));
+        Some(m)
+    }
 }
 
 impl OsSensorBridge for MacOsBridge {
@@ -548,25 +697,19 @@ end tell"#;
     }
 
     fn media_snapshot(&mut self) -> MediaSnapshot {
-        if let Some(raw) = self.query_macos_sensors_helper() {
-            let (_, _, media, _) = Self::parse_macos_sensors_json(&raw);
-            if let Some(mut m) = media {
-                if !m.title.is_empty() {
-                    let art_id = Self::parse_artwork_id(&raw);
-                    let helper = &self.helper;
-                    m.artwork = self
-                        .art
-                        .resolve(&art_id, || Self::query_artwork(&Self::helper_path(helper)));
-                    return m;
-                }
+        // The system fallbacks are skipped when a helper was given explicitly (tests).
+        let fallbacks = self.helper.is_none();
+        let mut step = 0;
+        let sources = std::iter::from_fn(|| {
+            step += 1;
+            match step {
+                1 => Some(self.helper_media()),
+                2 if fallbacks => Some(self.query_media_control()),
+                3 if fallbacks => Some(self.query_player_scripts()),
+                _ => None,
             }
-        }
-        if self.helper.is_none() {
-            if let Some(m) = self.query_media_control() {
-                return m;
-            }
-        }
-        MediaSnapshot::default()
+        });
+        Self::choose_media(sources)
     }
 }
 
@@ -610,6 +753,82 @@ mod tests {
         let fetched = std::fs::read_to_string(&fetches).unwrap();
         assert_eq!(fetched.lines().count(), 1);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn track(title: &str, playing: bool) -> MediaSnapshot {
+        MediaSnapshot {
+            title: title.into(),
+            playing,
+            ..MediaSnapshot::default()
+        }
+    }
+
+    #[test]
+    fn a_playing_fallback_beats_a_paused_or_empty_helper() {
+        // macOS 15.4+: MediaRemote reports nothing, Music says it is playing.
+        let got = MacOsBridge::choose_media([None, None, Some(track("Song", true))].into_iter());
+        assert_eq!(got.title, "Song");
+        assert!(got.playing);
+
+        // The helper names a stale paused track; a fallback sees the one actually playing.
+        let got = MacOsBridge::choose_media(
+            [Some(track("Old", false)), None, Some(track("New", true))].into_iter(),
+        );
+        assert_eq!(got.title, "New");
+
+        // Nothing is playing anywhere: the first paused track is shown.
+        let got = MacOsBridge::choose_media(
+            [None, Some(track("A", false)), Some(track("B", false))].into_iter(),
+        );
+        assert_eq!((got.title.as_str(), got.playing), ("A", false));
+
+        // Nothing at all.
+        assert_eq!(
+            MacOsBridge::choose_media([None, None, None].into_iter()),
+            MediaSnapshot::default()
+        );
+    }
+
+    #[test]
+    fn a_playing_helper_track_skips_the_fallbacks() {
+        let mut asked = 0;
+        let mut step = 0;
+        let sources = std::iter::from_fn(|| {
+            step += 1;
+            match step {
+                1 => Some(Some(track("Song", true))),
+                2 | 3 => {
+                    asked += 1;
+                    Some(None)
+                }
+                _ => None,
+            }
+        });
+        assert_eq!(MacOsBridge::choose_media(sources).title, "Song");
+        assert_eq!(asked, 0);
+    }
+
+    #[test]
+    fn parses_the_player_script_output() {
+        let us = '\u{1f}';
+        let line = format!("playing{us}Song{us}Artist{us}Album{us}245000{us}61500\n");
+        let m = MacOsBridge::parse_player_script_output(&line).unwrap();
+        assert_eq!(m.title, "Song");
+        assert_eq!(m.artists, "Artist");
+        assert_eq!(m.album, "Album");
+        assert_eq!(m.length_s, 245);
+        assert_eq!(m.played_s, 62);
+        assert!(m.playing);
+
+        let paused = format!("paused{us}Song{us}{us}{us}1000{us}5000");
+        let m = MacOsBridge::parse_player_script_output(&paused).unwrap();
+        assert!(!m.playing);
+        assert_eq!(m.played_s, 1, "position is clamped to the track length");
+
+        assert_eq!(MacOsBridge::parse_player_script_output(""), None);
+        assert_eq!(MacOsBridge::parse_player_script_output("\n"), None);
+        let untitled = format!("playing{us}{us}A{us}B{us}1{us}1");
+        assert_eq!(MacOsBridge::parse_player_script_output(&untitled), None);
     }
 
     #[test]
