@@ -33,11 +33,11 @@ const MUSIC_SCRIPT: &str = r#"
 if application id "com.apple.Music" is not running then return ""
 try
     tell application id "com.apple.Music"
-        set st to player state as text
-        if st is "stopped" then return ""
+        set pState to player state as text
+        if pState is "stopped" then return ""
         set t to current track
         set us to character id 31
-        return st & us & (name of t) & us & (artist of t) & us & (album of t) & us & ((round ((duration of t) * 1000)) as text) & us & ((round (player position * 1000)) as text)
+        return pState & us & (name of t) & us & (artist of t) & us & (album of t) & us & ((round ((duration of t) * 1000)) as text) & us & ((round (player position * 1000)) as text)
     end tell
 on error
     return ""
@@ -49,11 +49,11 @@ const SPOTIFY_SCRIPT: &str = r#"
 if application id "com.spotify.client" is not running then return ""
 try
     tell application id "com.spotify.client"
-        set st to player state as text
-        if st is "stopped" then return ""
+        set pState to player state as text
+        if pState is "stopped" then return ""
         set t to current track
         set us to character id 31
-        return st & us & (name of t) & us & (artist of t) & us & (album of t) & us & ((duration of t) as text) & us & ((round (player position * 1000)) as text)
+        return pState & us & (name of t) & us & (artist of t) & us & (album of t) & us & ((duration of t) as text) & us & ((round (player position * 1000)) as text)
     end tell
 on error
     return ""
