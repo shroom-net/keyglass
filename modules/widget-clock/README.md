@@ -1,16 +1,17 @@
 # Clock Widget
 
-`v2.0.2` · **Core Built-In** · Sandboxed Lua (runs on keyboard)
+`v2.1.0` · **Core Built-In** · Sandboxed Lua (runs on keyboard)
 
 ![Clock Widget preview](preview.png)
 
-Classic v1-style sleek digital clock with large centered time, AM/PM, and uppercase date
+Sleek clock for the top bar. Choose a classic digital time with AM/PM and the date, or a minimalist analog face: thin tick marks around a rounded rectangle that fills the tile, white hour and minute hands and an orange seconds hand, with no numerals.
 
 Keyglass sets the keyboard’s clock and time zone when it connects and refreshes them while connected. The clock keeps running in that zone, including daylight saving changes, after the computer disconnects. After a power loss, reconnect to Keyglass if the keyboard’s clock needs to be set again.
 
 ## Settings
 
-- **24-Hour Clock** (`use_24h`, boolean)
+- **Clock Style** (`style`, `digital` or `analog`, default `digital`)
+- **24-Hour Clock** (`use_24h`, boolean, digital style only)
 
 ## Runtime & Permissions
 

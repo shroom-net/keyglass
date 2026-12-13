@@ -1,10 +1,10 @@
 id = "widget-clock"
 name = "Clock Widget"
-version = "2.0.2"
-description = "Classic v1-style sleek digital clock with large centered time, AM/PM, and uppercase date"
+version = "2.1.0"
+description = "Sleek clock for the top bar: a classic digital time with AM/PM and date, or a minimalist analog face"
 author = "Keyglass"
 category = "widget"
-tags = ["clock", "time", "standalone", "top-bar"]
+tags = ["clock", "time", "analog", "standalone", "top-bar"]
 stages = ["tile"]
 host_requirement = "optional"
 slot_capable = true
@@ -14,7 +14,7 @@ license = "MIT OR Apache-2.0"
 homepage = "https://github.com/keyglass-dev/keyglass/tree/main/modules/widget-clock"
 repository = "https://github.com/keyglass-dev/keyglass"
 support_url = "https://github.com/keyglass-dev/keyglass/issues"
-changelog = "v2.0.2: Read the keyboard's local clock and current time zone directly, so it keeps ticking and follows daylight saving time without the computer."
+changelog = "v2.1.0: New Clock Style setting with a minimalist, line-only analog face that fills the tile. v2.0.2: Read the keyboard's local clock and current time zone directly, so it keeps ticking and follows daylight saving time without the computer."
 
 maturity = "stable"
 
@@ -29,6 +29,13 @@ script = "script.lua"
 [channels]
 subscribes = ["host/time"] # legacy displays only
 publishes = []
+
+[[settings]]
+key = "style"
+label = "Clock Style"
+kind = "select"
+default = "digital"
+options = ["digital", "analog"]
 
 [[settings]]
 key = "use_24h"
