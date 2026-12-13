@@ -1,4 +1,4 @@
--- Responsive Clock Widget (`widget-clock`), digital or analog. The computer sets the keyboard's
+-- Responsive Clock Widget (`widget-clock`): digital, analog or Roman numeral faces. The computer sets the keyboard's
 -- system clock and zone; the display uses that same local clock with or without the computer.
 
 local read_local_clock = clock and clock.local_time
@@ -117,6 +117,148 @@ local function draw_analog(ctx, tx, ty, tw, th, now)
   ctx:circle(cx, cy, 1.8, { 0.05, 0.06, 0.08, 1.0 })
 end
 
+-- Roman numerals drawn from strokes (thick and thin, with serifs), since the bundled font is
+-- sans-serif. (ux, uy) is the glyph's "up" direction on screen.
+local NUMERALS = { "XII", "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X", "XI" }
+local GLYPH_W = { I = 0.30, V = 0.70, X = 0.70 }
+
+local function numeral_width(str, h)
+  local w = 0
+  for i = 1, #str do w = w + GLYPH_W[str:sub(i, i)] * h end
+  return w + (#str - 1) * 0.10 * h
+end
+
+local function draw_numeral(ctx, str, cx, cy, h, ux, uy, color)
+  local rx, ry = -uy, ux
+  local thick, thin = math.max(1.6, h * 0.15), math.max(1.0, h * 0.06)
+  local total = numeral_width(str, h)
+  local ox = cx - rx * total * 0.5 - ux * h * 0.5
+  local oy = cy - ry * total * 0.5 - uy * h * 0.5
+  local function seg(x1, y1, x2, y2, wd)
+    ctx:line(ox + rx * x1 + ux * y1, oy + ry * x1 + uy * y1,
+      ox + rx * x2 + ux * y2, oy + ry * x2 + uy * y2, wd, color)
+  end
+  local sx = h * 0.08
+  local pen = 0
+  for i = 1, #str do
+    local c = str:sub(i, i)
+    local w = GLYPH_W[c] * h
+    if c == "I" then
+      seg(pen + w * 0.5, 0, pen + w * 0.5, h, thick)
+      seg(pen - sx * 0.2, h, pen + w + sx * 0.2, h, thin)
+      seg(pen - sx * 0.2, 0, pen + w + sx * 0.2, 0, thin)
+    elseif c == "V" then
+      seg(pen + w * 0.06, h, pen + w * 0.5, 0, thick)
+      seg(pen + w * 0.5, 0, pen + w * 0.94, h, thin)
+      seg(pen - sx, h, pen + w * 0.22, h, thin)
+      seg(pen + w * 0.80, h, pen + w + sx, h, thin)
+    elseif c == "X" then
+      seg(pen + w * 0.08, h, pen + w * 0.92, 0, thin)
+      seg(pen + w * 0.08, 0, pen + w * 0.92, h, thick)
+      seg(pen - sx, h, pen + w * 0.26, h, thin)
+      seg(pen + w * 0.74, h, pen + w + sx, h, thin)
+      seg(pen - sx, 0, pen + w * 0.26, 0, thin)
+      seg(pen + w * 0.74, 0, pen + w + sx, 0, thin)
+    end
+    pen = pen + w + 0.10 * h
+  end
+end
+
+local function dir(turns)
+  local a = turns * math.pi * 2
+  return math.sin(a), -math.cos(a)
+end
+
+local function hand_angles(now)
+  local sec = now.sec
+  local min = now.min + sec / 60
+  local hour = (now.hour % 12) + min / 60
+  return hour / 12, min / 60, sec / 60
+end
+
+-- Open lozenge (outline diamond) along a hand, from distance a to b, half-width w.
+local function lozenge(ctx, cx, cy, dx, dy, a, b, w, lw, color)
+  local px, py = -dy, dx
+  local m = a + (b - a) * 0.45
+  local x1, y1 = cx + dx * a, cy + dy * a
+  local x2, y2 = cx + dx * m + px * w, cy + dy * m + py * w
+  local x3, y3 = cx + dx * b, cy + dy * b
+  local x4, y4 = cx + dx * m - px * w, cy + dy * m - py * w
+  ctx:line(x1, y1, x2, y2, lw, color)
+  ctx:line(x2, y2, x3, y3, lw, color)
+  ctx:line(x3, y3, x4, y4, lw, color)
+  ctx:line(x4, y4, x1, y1, lw, color)
+end
+
+-- Vintage Roman face, round like a classic railway clock: heavy bezel, a minute track with
+-- hour pointers, upright serif numerals,
+-- and diamond-tipped hands. The circle is as tall as the tile allows, centered.
+local function draw_roman(ctx, tx, ty, tw, th, now, dial)
+  local pad = math.max(8, th * 0.04)
+  local R = math.min(tw - pad * 2, th * 0.86 - pad * 2) * 0.5
+  local cx, cy = tx + tw * 0.5, ty + pad + R
+  local ink = dial and { 0.08, 0.08, 0.09, 1.0 } or { 0.96, 0.92, 0.84, 0.96 }
+  local ink_soft = dial and { 0.08, 0.08, 0.09, 0.70 } or { 0.96, 0.92, 0.84, 0.55 }
+  local clear = { 0, 0, 0, 0 }
+
+  if dial then ctx:circle(cx, cy, R, { 0.97, 0.96, 0.93, 1.0 }) end
+  ctx:circle(cx, cy, R - R * 0.025, clear, R * 0.05, ink)
+
+  local r_out, r_in = R * 0.90, R * 0.79
+  ctx:circle(cx, cy, r_out, clear, 1.0, ink_soft)
+  ctx:circle(cx, cy, r_in, clear, 1.0, ink_soft)
+
+  -- Upright numerals: each one's box sits just inside the track, centered on the line from
+  -- the center to its hour. The inner ring goes just inside the closest numeral.
+  local nh = R * 0.15
+  local gap = R * 0.035
+  local spots, inner = {}, R
+  for k = 0, 11 do
+    local dx, dy = dir(k / 12)
+    local nw = numeral_width(NUMERALS[k + 1], nh)
+    local ext = math.abs(dx) * nw * 0.5 + math.abs(dy) * nh * 0.5
+    local d = r_in - gap - ext
+    spots[k] = d
+    inner = math.min(inner, d - ext - gap)
+  end
+  ctx:circle(cx, cy, inner, clear, 1.0, ink_soft)
+
+  for i = 0, 59 do
+    local dx, dy = dir(i / 60)
+    if i % 5 == 0 then
+      -- Pointer in the track, aimed at the center: wide at the rim, narrowing inward.
+      local function p(r) return cx + dx * r, cy + dy * r end
+      local x1, y1 = p(r_out)
+      local x2, y2 = p(r_out - R * 0.035)
+      local x3, y3 = p(r_out - R * 0.065)
+      ctx:line(x1, y1, x2, y2, R * 0.05, ink)
+      ctx:line(x2, y2, x3, y3, R * 0.025, ink)
+      local x4, y4 = p(r_in)
+      ctx:line(x3, y3, x4, y4, 1.0, ink_soft)
+      -- Numeral on its hour, level with the horizon.
+      local rn = spots[i / 5]
+      draw_numeral(ctx, NUMERALS[i / 5 + 1], cx + dx * rn, cy + dy * rn, nh, 0, -1, ink)
+    else
+      ctx:line(cx + dx * r_out, cy + dy * r_out, cx + dx * r_in, cy + dy * r_in, 1.0, ink_soft)
+    end
+  end
+
+  local h_t, m_t, s_t = hand_angles(now)
+  local hdx, hdy = dir(h_t)
+  ctx:line(cx, cy, cx + hdx * inner * 0.50, cy + hdy * inner * 0.50, R * 0.035 + 0.5, ink)
+  lozenge(ctx, cx, cy, hdx, hdy, inner * 0.50, inner * 0.84, R * 0.055, 1.6, ink)
+  ctx:line(cx + hdx * inner * 0.84, cy + hdy * inner * 0.84, cx + hdx * inner * 1.0, cy + hdy * inner * 1.0, 1.6, ink)
+
+  local mdx, mdy = dir(m_t)
+  ctx:line(cx, cy, cx + mdx * inner * 0.62, cy + mdy * inner * 0.62, R * 0.025 + 0.5, ink)
+  lozenge(ctx, cx, cy, mdx, mdy, inner * 0.62, inner * 0.96, R * 0.04, 1.4, ink)
+  ctx:line(cx + mdx * inner * 0.96, cy + mdy * inner * 0.96, cx + mdx * R * 0.86, cy + mdy * R * 0.86, 1.4, ink)
+
+  local sdx, sdy = dir(s_t)
+  ctx:line(cx - sdx * R * 0.16, cy - sdy * R * 0.16, cx + sdx * R * 0.88, cy + sdy * R * 0.88, 1.0, ink)
+  ctx:circle(cx, cy, R * 0.055, ink)
+end
+
 function on_render(ctx, stage)
   if stage ~= "tile" then return end
   local sr = module.slot_rect()
@@ -131,8 +273,11 @@ function on_render(ctx, stage)
 
   ctx:clip(tx, ty, tw, th)
 
-  if module.config().style == "analog" then
+  local style = module.config().style
+  if style == "analog" then
     draw_analog(ctx, tx, ty, tw, th, now)
+  elseif style == "roman_dark" or style == "roman_light" then
+    draw_roman(ctx, tx, ty, tw, th, now, style == "roman_light")
   elseif tw < 260 then
     -- Half-slot compact layout (kept cleanly above the bottom bezel shadow)
     local h_val = use_24h and now.hour or ((now.hour % 12 == 0) and 12 or (now.hour % 12))
