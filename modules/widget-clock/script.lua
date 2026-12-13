@@ -1,4 +1,4 @@
--- Responsive Digital Clock Widget (`widget-clock`). The computer sets the keyboard's
+-- Responsive Clock Widget (`widget-clock`), digital or analog. The computer sets the keyboard's
 -- system clock and zone; the display uses that same local clock with or without the computer.
 
 local read_local_clock = clock and clock.local_time
@@ -36,6 +36,87 @@ local function current_local_time()
   return os.date("*t", now), now, ""
 end
 
+-- Analog face: a line-only clock that fills the tile's rectangle. Each tick sits where a ray
+-- from the center at its angle meets the rounded rectangle, so the hands always point at
+-- their marks. No numerals.
+local function rect_edge(hw, hh, r, dx, dy)
+  -- Distance from the center to the rounded rectangle along unit direction (dx, dy).
+  local t = math.huge
+  if math.abs(dx) > 1e-6 then t = math.min(t, hw / math.abs(dx)) end
+  if math.abs(dy) > 1e-6 then t = math.min(t, hh / math.abs(dy)) end
+  local px, py = dx * t, dy * t
+  local kx, ky = hw - r, hh - r
+  if r > 0 and math.abs(px) > kx and math.abs(py) > ky then
+    -- In a corner: intersect with the corner circle instead.
+    local ox, oy = (px > 0) and kx or -kx, (py > 0) and ky or -ky
+    local b = dx * ox + dy * oy
+    local c = ox * ox + oy * oy - r * r
+    t = b + math.sqrt(math.max(0, b * b - c))
+  end
+  return t
+end
+
+local function draw_hand(ctx, cx, cy, dx, dy, back, len, width, color)
+  local x1, y1 = cx - dx * back, cy - dy * back
+  local x2, y2 = cx + dx * len, cy + dy * len
+  ctx:line(x1, y1, x2, y2, width, color)
+  -- Round the caps.
+  ctx:circle(x1, y1, width * 0.5, color)
+  ctx:circle(x2, y2, width * 0.5, color)
+end
+
+local function draw_analog(ctx, tx, ty, tw, th, now)
+  -- Keep clear of the bottom bezel lip, same as the digital layouts.
+  local pad = math.max(10, math.min(tw, th) * 0.07)
+  local fx, fy = tx + pad, ty + pad
+  local fw, fh = tw - pad * 2, th * 0.86 - pad * 2
+  local cx, cy = fx + fw * 0.5, fy + fh * 0.5
+  -- On a double-wide tile, keep the 1-slot proportions so the marks don't spread too thin.
+  fw = math.min(fw, fh * 2.1)
+  local hw, hh = fw * 0.5, fh * 0.5
+  local radius = math.min(hw, hh) * 0.28
+
+  local tick_minor = { 1.0, 1.0, 1.0, 0.28 }
+  local tick_hour = { 1.0, 1.0, 1.0, 0.85 }
+  local hand = { 1.0, 1.0, 1.0, 0.96 }
+  local accent = { 1.0, 0.48, 0.27, 1.0 }
+
+  local scale = math.min(1.0, math.min(hw, hh) / 95)
+  for i = 0, 59 do
+    local a = math.rad(i * 6)
+    local dx, dy = math.sin(a), -math.cos(a)
+    local d = rect_edge(hw, hh, radius, dx, dy)
+    local is_hour = i % 5 == 0
+    local is_quarter = i % 15 == 0
+    local len = (is_quarter and 18 or (is_hour and 12 or 5)) * scale
+    local width = is_hour and 2.2 or 1.2
+    ctx:line(cx + dx * (d - len), cy + dy * (d - len), cx + dx * d, cy + dy * d, width,
+      is_hour and tick_hour or tick_minor)
+  end
+
+  local sec = now.sec
+  local min = now.min + sec / 60
+  local hour = (now.hour % 12) + min / 60
+
+  local ha = math.rad(hour * 30)
+  local hdx, hdy = math.sin(ha), -math.cos(ha)
+  local hd = rect_edge(hw, hh, radius, hdx, hdy)
+  draw_hand(ctx, cx, cy, hdx, hdy, 0, math.min(hd * 0.55, hh * 0.95), 5.0 * scale + 1, hand)
+
+  local ma = math.rad(min * 6)
+  local mdx, mdy = math.sin(ma), -math.cos(ma)
+  local md = rect_edge(hw, hh, radius, mdx, mdy)
+  draw_hand(ctx, cx, cy, mdx, mdy, 0, md - 24 * scale, 3.0 * scale + 0.6, hand)
+
+  local sa = math.rad(sec * 6)
+  local sdx, sdy = math.sin(sa), -math.cos(sa)
+  local sd = rect_edge(hw, hh, radius, sdx, sdy)
+  draw_hand(ctx, cx, cy, sdx, sdy, 14 * scale, sd - 8 * scale, 1.4, accent)
+
+  ctx:circle(cx, cy, 5.0 * scale + 1, accent)
+  ctx:circle(cx, cy, 1.8, { 0.05, 0.06, 0.08, 1.0 })
+end
+
 function on_render(ctx, stage)
   if stage ~= "tile" then return end
   local sr = module.slot_rect()
@@ -50,7 +131,9 @@ function on_render(ctx, stage)
 
   ctx:clip(tx, ty, tw, th)
 
-  if tw < 260 then
+  if module.config().style == "analog" then
+    draw_analog(ctx, tx, ty, tw, th, now)
+  elseif tw < 260 then
     -- Half-slot compact layout (kept cleanly above the bottom bezel shadow)
     local h_val = use_24h and now.hour or ((now.hour % 12 == 0) and 12 or (now.hour % 12))
     local time_s = use_24h and string.format("%02d:%02d", h_val, now.min) or string.format("%d:%02d", h_val, now.min)
