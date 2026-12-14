@@ -1,6 +1,6 @@
 id = "widget-clock"
 name = "Clock Widget"
-version = "2.2.0"
+version = "2.2.1"
 description = "Sleek clock for the top bar: a classic digital time with AM/PM and date, a minimalist analog face, or a vintage Roman numeral dial"
 author = "Keyglass"
 category = "widget"
@@ -14,7 +14,7 @@ license = "MIT OR Apache-2.0"
 homepage = "https://github.com/keyglass-dev/keyglass/tree/main/modules/widget-clock"
 repository = "https://github.com/keyglass-dev/keyglass"
 support_url = "https://github.com/keyglass-dev/keyglass/issues"
-changelog = "v2.2.0: Round Roman numeral styles, light (white dial) and dark (ivory on the tile). v2.1.0: New Clock Style setting with a minimalist, line-only analog face that fills the tile. v2.0.2: Read the keyboard's local clock and current time zone directly, so it keeps ticking and follows daylight saving time without the computer."
+changelog = "v2.2.1: The 24-Hour Clock setting says it is for the digital style only, and hosts that support it hide it for the other styles. v2.2.0: Round Roman numeral styles, light (white dial) and dark (ivory on the tile). v2.1.0: New Clock Style setting with a minimalist, line-only analog face that fills the tile. v2.0.2: Read the keyboard's local clock and current time zone directly, so it keeps ticking and follows daylight saving time without the computer."
 
 maturity = "stable"
 
@@ -39,6 +39,7 @@ options = ["digital", "analog", "roman_light", "roman_dark"]
 
 [[settings]]
 key = "use_24h"
-label = "24-Hour Clock"
+label = "24-Hour Clock (digital only)"
 kind = "boolean"
 default = false
+visible_when = { key = "style", values = ["digital"] }

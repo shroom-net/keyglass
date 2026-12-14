@@ -1,6 +1,6 @@
 # Clock Widget
 
-`v2.2.0` · **Core Built-In** · Sandboxed Lua (runs on keyboard)
+`v2.2.1` · **Core Built-In** · Sandboxed Lua (runs on keyboard)
 
 ![Clock Widget preview](preview.png)
 
@@ -11,7 +11,7 @@ Keyglass sets the keyboard’s clock and time zone when it connects and refreshe
 ## Settings
 
 - **Clock Style** (`style`: `digital`, `analog`, `roman_light` or `roman_dark`, default `digital`)
-- **24-Hour Clock** (`use_24h`, boolean, digital style only)
+- **24-Hour Clock (digital only)** (`use_24h`, boolean). Shown only when Clock Style is digital, in hosts that support `visible_when`
 
 ## Runtime & Permissions
 
