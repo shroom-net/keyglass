@@ -19,6 +19,7 @@ import { ModuleDisclosureReview } from "./ModuleDisclosureReview";
 import { useNotify } from "./Notifications";
 import { ListSettingEditor } from "./settings/ListSettingEditor";
 import { SettingControl } from "./settings/SettingControl";
+import { isSettingVisible } from "./settings/visibility";
 
 interface ModuleViewProps {
   mod: V2ModuleRecord;
@@ -198,6 +199,11 @@ export const ModuleView: React.FC<ModuleViewProps> = ({
       window.clearInterval(id);
     };
   }, [showLogs, mod.id]);
+
+  // Settings whose `visible_when` rule doesn't match the current values stay hidden.
+  const visibleSettings = mod.manifest.settings.filter((field) =>
+    isSettingVisible(field, mod.manifest.settings, (key) => mod.state.config?.[key]),
+  );
 
   const handleSettingChange = async (key: string, value: unknown) => {
     try {
@@ -681,7 +687,7 @@ export const ModuleView: React.FC<ModuleViewProps> = ({
         {mod.manifest.settings.length === 0 ? (
           <div className="kg-muted">This module has no configurable settings.</div>
         ) : (
-          mod.manifest.settings.map((field) => {
+          visibleSettings.map((field) => {
             const fieldSrc = activeProfile?.field_sources?.[`${mod.id}.${field.key}`];
             const shadowedBy = fieldSrc && fieldSrc.profile_id !== "default" ? fieldSrc : null;
             return (

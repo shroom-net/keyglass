@@ -10,6 +10,7 @@ import {
 } from "../api/v2Client";
 import { useNotify } from "./Notifications";
 import { ListSettingEditor } from "./settings/ListSettingEditor";
+import { isSettingVisible } from "./settings/visibility";
 
 interface ProfilesViewProps {
   modules: V2ModuleRecord[];
@@ -283,6 +284,16 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({ modules, initialSele
   };
 
   const targetOverrideMod = configurableMods.find((m) => m.id === overrideModId) ?? configurableMods[0] ?? null;
+  // Hide override fields whose `visible_when` rule doesn't match this profile's effective values.
+  const visibleOverrideFields = targetOverrideMod
+    ? targetOverrideMod.manifest.settings.filter((field) =>
+        isSettingVisible(
+          field,
+          targetOverrideMod.manifest.settings,
+          (key) => selected?.module_overrides?.[targetOverrideMod.id]?.[key] ?? targetOverrideMod.state.config?.[key],
+        ),
+      )
+    : [];
 
   return (
     <div className="kg-module-page">
@@ -859,7 +870,7 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({ modules, initialSele
                     background: "rgba(255,255,255,0.025)",
                   }}
                 >
-                  {targetOverrideMod.manifest.settings.map((field) => {
+                  {visibleOverrideFields.map((field) => {
                     const ovVal = selected.module_overrides?.[targetOverrideMod.id]?.[field.key];
                     const hasOv = ovVal !== undefined;
                     const displayVal = hasOv

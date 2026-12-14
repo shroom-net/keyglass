@@ -32,6 +32,7 @@ pub use manifest::{
     declared_actions_topic, ChannelDeclarations, CompositorStage, Entrypoints, HostRequirement,
     ManifestError, ModuleActionField, ModuleCategory, ModuleDependency, ModuleManifest,
     ModuleMaturity, ModulePermissions, ModuleUiSpec, SettingField, SettingKind, TopBarSpec,
+    VisibleWhen,
 };
 pub use registry::{
     CuratedListDocument, CuratedListEntry, CuratedListSubscription, DiscoveredModule,
