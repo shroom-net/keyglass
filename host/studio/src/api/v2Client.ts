@@ -25,6 +25,8 @@ export interface SettingField {
    * by these fields' keys. Row fields are always scalar (never lists). Absent for scalar settings.
    */
   fields?: SettingField[];
+  /** Show this setting only while the setting `key` holds one of `values`. */
+  visible_when?: { key: string; values: unknown[] };
 }
 
 export interface ModuleUiSpec {

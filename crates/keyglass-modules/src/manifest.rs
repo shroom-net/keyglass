@@ -218,6 +218,18 @@ pub struct SettingField {
     /// For `kind = "list"`: the schema of one row. Row fields may not themselves be lists.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fields: Vec<SettingField>,
+    /// Show this setting only while another top-level setting holds one of the given values,
+    /// e.g. `visible_when = { key = "style", values = ["digital"] }`. Hiding never changes the
+    /// stored value. Hosts that don't know this rule simply always show the setting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visible_when: Option<VisibleWhen>,
+}
+
+/// Condition for showing a setting: the setting `key` currently equals one of `values`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VisibleWhen {
+    pub key: String,
+    pub values: Vec<Value>,
 }
 
 /// Explicit top-bar placement contract advertised by a slot-capable module.
@@ -428,6 +440,26 @@ impl ModuleManifest {
                 }
                 _ => {}
             }
+            if let Some(nested) = field.fields.iter().find(|f| f.visible_when.is_some()) {
+                return Err(ManifestError::Invalid(format!(
+                    "list setting {:?}: row field {:?} cannot use `visible_when`",
+                    field.key, nested.key
+                )));
+            }
+            if let Some(cond) = &field.visible_when {
+                if cond.key == field.key || !self.settings.iter().any(|f| f.key == cond.key) {
+                    return Err(ManifestError::Invalid(format!(
+                        "setting {:?}: `visible_when` must name another setting, not {:?}",
+                        field.key, cond.key
+                    )));
+                }
+                if cond.values.is_empty() {
+                    return Err(ManifestError::Invalid(format!(
+                        "setting {:?}: `visible_when.values` must not be empty",
+                        field.key
+                    )));
+                }
+            }
         }
         for pat in &self.channels.subscribes {
             keyglass_bus::validate_pattern(pat)
@@ -459,5 +491,64 @@ impl ModuleManifest {
             .filter(|f| f.secret)
             .map(|f| f.key.as_str())
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn clock_manifest() -> ModuleManifest {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../modules/widget-clock");
+        ModuleManifest::load_from_dir(&dir).expect("widget-clock manifest loads")
+    }
+
+    fn with_rule(key: &str, values: Vec<Value>) -> ModuleManifest {
+        let mut m = clock_manifest();
+        let field = m.settings.iter_mut().find(|f| f.key == "use_24h").unwrap();
+        field.visible_when = Some(VisibleWhen {
+            key: key.into(),
+            values,
+        });
+        m
+    }
+
+    #[test]
+    fn visible_when_naming_another_setting_is_valid() {
+        let m = with_rule("style", vec![Value::from("digital")]);
+        assert!(m.validate().is_ok());
+    }
+
+    #[test]
+    fn visible_when_rejects_unknown_self_and_empty() {
+        assert!(with_rule("nope", vec![Value::from("digital")])
+            .validate()
+            .is_err());
+        assert!(with_rule("use_24h", vec![Value::from(true)])
+            .validate()
+            .is_err());
+        assert!(with_rule("style", vec![]).validate().is_err());
+    }
+
+    #[test]
+    fn visible_when_round_trips_and_is_omitted_when_absent() {
+        let m = with_rule("style", vec![Value::from("digital")]);
+        let json = serde_json::to_value(&m.settings).unwrap();
+        let rule = json
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["key"] == "use_24h")
+            .unwrap()["visible_when"]
+            .clone();
+        assert_eq!(rule["key"], "style");
+        assert_eq!(rule["values"][0], "digital");
+        let style = json
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["key"] == "style")
+            .unwrap();
+        assert!(style.get("visible_when").is_none());
     }
 }

@@ -185,6 +185,7 @@ max = 5.0
 # options = ["mode_a", "mode_b"]   # for kind = "select"
 # option_labels = { mode_a = "Tile", mode_b = "Overlay" } # optional, does not change stored values
 # secret = true                    # stripped automatically when exporting shared presets!
+# visible_when = { key = "mode", values = ["mode_a"] } # show only while another top-level setting has one of these values
 
 # A list setting is a JSON array of rows; `fields` describes one row (scalar kinds only).
 # Studio edits rows (add, remove, reorder); the CLI sets the whole array:
